@@ -133,10 +133,12 @@ export function sessionToolAccess(ctx: SessionContext) {
   const canSetup = !ctx.readonly && hasScope(ctx, "setup") && !ctx.apiKeyInboxId;
   if (canSetup && !inboxLocked) tools.push("setup_agent_email");
   if (canSetup && !ctx.inboxId) tools.push("create_inbox");
-  if (canSetup) tools.push("mint_inbox_key", "set_inbox_key_mail_access");
+  if (canSetup) tools.push("mint_inbox_key");
 
   if (ctx.toolsets.has("mailbox")) {
     if (!inboxLocked) tools.push("list_inboxes");
+    // Needs a key_id, which only get_mail_client_settings (below) lists.
+    if (canSetup) tools.push("set_inbox_key_mail_access");
     tools.push("list_folders", "list_folder_messages", "list_scheduled_sends");
     addWrites("folders", "create_folder", "rename_folder", "delete_folder", "move_message");
     if (!ctx.apiKeyInboxId) addWrites("folders", "restore_message");

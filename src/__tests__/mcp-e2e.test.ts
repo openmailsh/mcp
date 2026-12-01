@@ -227,7 +227,7 @@ describe("tools/list", () => {
     const viaQuery = await toolNames(await connect("/mcp?toolsets=docs", ACCOUNT_KEY));
     const viaHeader = await toolNames(await connect("/mcp", ACCOUNT_KEY, { "X-MCP-Toolsets": "docs" }));
     expect(viaQuery).toEqual(
-      sorted(["search_docs", "get_docs", "auth_me", "send_mcp_feedback", "setup_agent_email", "create_inbox", "mint_inbox_key", "set_inbox_key_mail_access"]),
+      sorted(["search_docs", "get_docs", "auth_me", "send_mcp_feedback", "setup_agent_email", "create_inbox", "mint_inbox_key"]),
     );
     expect(viaHeader).toEqual(viaQuery);
   });

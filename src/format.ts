@@ -392,7 +392,7 @@ function errorHint(code: string, body: unknown): string | null {
     case "invalid_domain":
       return "That domain can't be used yet: only verified custom domains work. Check the domain list for its status, or leave the domain out to use an omail.sh address.";
     case "mail_client_access_unavailable":
-      return "IMAP / SMTP access for mail apps such as Apple Mail, Outlook and Thunderbird is being rolled out and isn't on for this organisation yet, so retrying will fail. The inbox still works through OpenMail. Ask support@openmail.to to turn it on.";
+      return "IMAP / SMTP access for mail apps such as Apple Mail, Outlook and Thunderbird is being rolled out and isn't on for this organisation yet, so retrying will fail. The inbox still works through OpenMail.";
     default:
       return null;
   }

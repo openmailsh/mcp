@@ -38,7 +38,7 @@ Keys and transcripts: over OAuth (Claude, Cursor sign-in) `setup_agent_email` an
 
 `get_mail_client_settings` returns what Apple Mail, Outlook or Thunderbird need to read and send an inbox's mail: the username (the inbox address), the IMAP and SMTP servers and ports (SSL/TLS from connect, not STARTTLS), and the inbox's keys with their IMAP / SMTP access. The password is an inbox key with mail access on. Inbox keys can read their own inbox's settings but can't list keys.
 
-To set one up, use the console's Inbox settings → IMAP / SMTP, `mint_inbox_key` with `mail_access: true`, or `set_inbox_key_mail_access` with `key_id` and `enabled` for an existing key. Over OAuth, `mint_inbox_key` still sends the user to the console. Changing access needs an account-wide key, a pod key for the inbox's pod, or the OAuth **Set up inboxes** permission. The organisation needs IMAP / SMTP access, which is being rolled out; until then these tools say it isn't available. Deploy the API from [openmailsh/openmail#772](https://github.com/openmailsh/openmail/pull/772) before this MCP change.
+To set one up, use the console's Inbox settings → IMAP / SMTP, `mint_inbox_key` with `mail_access: true`, or `set_inbox_key_mail_access` with `key_id` and `enabled` for an existing key. Over OAuth, `mint_inbox_key` still sends the user to the console. Changing access needs an account-wide key, a pod key for the inbox's pod, or the OAuth **Set up inboxes** permission. The organisation needs IMAP / SMTP access, which is being rolled out; until then these tools say it isn't available.
 
 **stdio-only clients:** `npx -y mcp-remote https://mcp.openmail.sh/mcp`
 
