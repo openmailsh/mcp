@@ -404,7 +404,7 @@ function serverInstructions(ctx: SessionContext, allowed: Set<ToolName>): string
   return instructions.join("\n");
 }
 
-export const SERVER_VERSION = "0.4.2";
+export const SERVER_VERSION = "0.4.3";
 
 export function createMcpServer(input: {
   ctx: SessionContext;

@@ -1,6 +1,6 @@
 {
   "name": "openmail",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "description": "Email inbox for AI agents. Read, send and reply to mail, manage drafts and custom domains",
   "author": {
     "name": "OpenMail",
