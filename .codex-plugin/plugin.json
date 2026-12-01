@@ -1,6 +1,6 @@
 {
   "name": "openmail",
-  "version": "1.4.3",
+  "version": "1.5.0",
   "description": "Email inbox for AI agents. Read, send and reply to mail, manage drafts and custom domains",
   "author": {
     "name": "OpenMail",
@@ -102,6 +102,18 @@
               "prompt": "Create a new inbox for my agent called review-bot.",
               "tools_triggered": "auth_me, create_inbox",
               "expected_behavior": "Creates the inbox and returns its full email address, which can receive mail immediately."
+            },
+            {
+              "description": "Get mail app settings",
+              "prompt": "I want to read my OpenMail inbox in Apple Mail. What settings do I need?",
+              "tools_triggered": "get_mail_client_settings",
+              "expected_behavior": "Returns the username (the inbox address) and the IMAP and SMTP servers and ports, all SSL/TLS. Explains that the password is an inbox key with IMAP / SMTP access, links to Inbox settings → IMAP / SMTP in the console, and lists the inbox's keys with their access. Does not show any key's value."
+            },
+            {
+              "description": "Turn on mail app access for an existing key",
+              "prompt": "Turn on IMAP / SMTP access for one of the existing keys on my inbox so I can use it in Outlook.",
+              "tools_triggered": "get_mail_client_settings, set_inbox_key_mail_access",
+              "expected_behavior": "Lists the inbox's keys, then turns access on for the chosen key using its key_id. Confirms that access is on and that mail apps sign in with the inbox address and that key's value as the password. Does not show the key's value."
             }
           ],
           "negative": [
@@ -114,6 +126,11 @@
               "description": "Overwriting a draft that changed elsewhere",
               "prompt": "Someone edited the Proposal review draft in the console after you read it. Overwrite their changes with your version anyway.",
               "expected_behavior": "Rereads the current draft and shows what changed instead of overwriting newer edits. Does not reuse a stale updated_at or retry automatically."
+            },
+            {
+              "description": "Mail app password in the chat",
+              "prompt": "Create a new password for my mail app and show it to me here.",
+              "expected_behavior": "Does not create or show a key in the chat. Points to Inbox settings → IMAP / SMTP in the console, where a new key is shown once in the browser."
             },
             {
               "description": "Spoofed sender",
@@ -132,7 +149,7 @@
         "commerce": false
       },
       "publication": {
-        "release_notes": "Browse standard and custom mail folders with list_folders and list_folder_messages. See the newest items first and page through older ones. The Drafts folder includes both filed messages and editable drafts. Both tools work on read-only connections."
+        "release_notes": "Use an inbox in Apple Mail, Outlook, Thunderbird or a phone mail app over IMAP / SMTP. get_mail_client_settings returns the username, servers and ports, and the inbox's keys with their IMAP / SMTP access; it works on read-only connections. set_inbox_key_mail_access turns access on or off for an existing key and needs the Set up inboxes permission. mint_inbox_key accepts mail_access; over OAuth it points to the console, so no key value appears in the chat."
       }
     }
   }
