@@ -75,7 +75,7 @@ export type FakeState = {
   sendFailure?: { status: number; body: unknown };
   /** Inbox-scoped keys, as GET /v1/inboxes/{id}/api-keys lists them. */
   apiKeys?: FakeApiKey[];
-  /** The organisation lacks the `mail-client-access` feature. */
+  /** IMAP / SMTP access is turned off for the organisation. */
   mailClientUnavailable?: boolean;
 };
 

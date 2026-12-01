@@ -1244,14 +1244,14 @@ describe("mail apps (IMAP / SMTP)", () => {
     expect(result.text).not.toContain("om_");
   });
 
-  it("explains when the organisation does not have IMAP / SMTP access yet", async () => {
+  it("explains when IMAP / SMTP access is turned off for the organisation", async () => {
     api.state.mailClientUnavailable = true;
     const client = await connect("/mcp", ACCOUNT_KEY);
     const result = await call(client, "get_mail_client_settings", { inbox_id: "inbox-a" });
     expect(result.isError).toBe(true);
     expect(result.text).toContain("IMAP / SMTP access isn't available for this organisation.");
     expect(result.text).toContain("mail_client_access_unavailable");
-    expect(result.text).toContain("being rolled out");
+    expect(result.text).toContain("turned off for this organisation");
   });
 
   it("mint_inbox_key with mail_access mints a key mail apps can use, once", async () => {
@@ -1319,7 +1319,7 @@ describe("mail apps (IMAP / SMTP)", () => {
     const client = await connect("/mcp", ACCOUNT_KEY);
     const on = await call(client, "set_inbox_key_mail_access", { inbox_id: "inbox-a", key_id: "key-agent", enabled: true });
     expect(on.isError).toBe(true);
-    expect(on.text).toContain("being rolled out");
+    expect(on.text).toContain("turned off for this organisation");
     expect(on.text).not.toContain("account-wide key");
     const off = await call(client, "set_inbox_key_mail_access", { inbox_id: "inbox-a", key_id: "key-laptop", enabled: false });
     expect(off.isError).toBe(false);
