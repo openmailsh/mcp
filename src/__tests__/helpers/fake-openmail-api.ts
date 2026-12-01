@@ -73,6 +73,20 @@ export type FakeState = {
   domains?: FakeDomain[];
   /** When set, POST /v1/inboxes/{id}/send answers with this (cap hit, suspension). */
   sendFailure?: { status: number; body: unknown };
+  /** Inbox-scoped keys, as GET /v1/inboxes/{id}/api-keys lists them. */
+  apiKeys?: FakeApiKey[];
+  /** IMAP / SMTP access is turned off for the organisation. */
+  mailClientUnavailable?: boolean;
+};
+
+export type FakeApiKey = {
+  id: string;
+  name: string | null;
+  podId: string | null;
+  inboxId: string;
+  tokenPrefix: string;
+  last4: string;
+  mailAccess: boolean;
 };
 
 export type FakeDomain = { id: string; domain: string; status: string; podId: string | null };
@@ -122,6 +136,11 @@ function addresses(value: unknown): string[] {
 export function emptyState(): FakeState {
   return { tokens: {}, inboxes: [], threads: {}, attachments: {} };
 }
+
+const MAIL_CLIENT_UNAVAILABLE = {
+  error: "mail_client_access_unavailable",
+  message: "IMAP / SMTP access isn't available for this organisation.",
+};
 
 export async function startFakeOpenMailApi(initial: FakeState = emptyState()): Promise<FakeOpenMailApi> {
   let state = initial;
@@ -382,8 +401,58 @@ export async function startFakeOpenMailApi(initial: FakeState = emptyState()): P
       return json(201, { id: `msg-sent-${++seq}`, threadId: b.threadId ?? `thread-new-${seq}` });
     }
 
-    if ((m = path.match(/^\/v1\/inboxes\/([^/]+)\/api-keys$/)) && method === "POST") {
-      return json(201, { id: `key-${++seq}`, token: `om_minted_${seq}`, last4: "abcd" });
+    if ((m = path.match(/^\/v1\/inboxes\/([^/]+)\/mail-client$/)) && method === "GET") {
+      const inbox = state.inboxes.find((i) => i.id === m![1]);
+      if (!inbox) return json(404, { error: "not_found", message: "Inbox not found" });
+      const scope = me.apiKeyScope === "account" ? null : me.apiKeyScope;
+      if (scope && ((scope.podId && scope.podId !== inbox.podId) || (scope.inboxId && scope.inboxId !== inbox.id))) {
+        return json(403, { error: "forbidden", message: "This API key is scoped to a different inbox." });
+      }
+      if (state.mailClientUnavailable) return json(403, MAIL_CLIENT_UNAVAILABLE);
+      return json(200, {
+        inboxId: inbox.id,
+        username: inbox.address,
+        imap: { host: "imap.openmail.sh", port: 993 },
+        smtp: { host: "smtp.openmail.sh", port: 465 },
+      });
+    }
+
+    if ((m = path.match(/^\/v1\/inboxes\/([^/]+)\/api-keys(?:\/([^/]+))?$/))) {
+      const [, inboxId, rawKeyId] = m;
+      const keyId = rawKeyId ? decodeURIComponent(rawKeyId) : undefined;
+      const scope = me.apiKeyScope === "account" ? null : me.apiKeyScope;
+      if (scope?.inboxId) return json(403, { error: "forbidden", message: "This API key is scoped to a single inbox and cannot manage keys." });
+      const inbox = state.inboxes.find((i) => i.id === inboxId);
+      if (inbox && scope?.podId && scope.podId !== inbox.podId) {
+        return json(403, { error: "forbidden", message: "This API key is scoped to a different pod." });
+      }
+      if (me.mcpScopes && method !== "GET" && !me.mcpScopes.includes("setup")) {
+        return json(403, { error: "insufficient_scope", message: "This OAuth grant is missing the setup scope." });
+      }
+      const keys = (state.apiKeys ??= []);
+      if (method === "GET" && !keyId) {
+        if (!inbox) return json(404, { error: "not_found", message: "Inbox not found" });
+        return json(200, { data: keys.filter((k) => k.inboxId === inboxId) });
+      }
+      if (method === "POST" && !keyId) {
+        const b = (body ?? {}) as { name?: string; mailAccess?: boolean };
+        if (b.mailAccess && state.mailClientUnavailable) return json(403, MAIL_CLIENT_UNAVAILABLE);
+        const key: FakeApiKey = {
+          id: `key-${++seq}`, name: b.name ?? null, podId: inbox?.podId ?? null, inboxId,
+          tokenPrefix: `om_prefix${seq}`, last4: "abcd", mailAccess: b.mailAccess === true,
+        };
+        keys.push(key);
+        return json(201, { ...key, token: `om_minted_${seq}` });
+      }
+      if (method === "PATCH" && keyId) {
+        if (!inbox) return json(404, { error: "not_found", message: "Inbox not found" });
+        const b = body as { mailAccess: boolean };
+        if (b.mailAccess && state.mailClientUnavailable) return json(403, MAIL_CLIENT_UNAVAILABLE);
+        const key = keys.find((k) => k.id === keyId && k.inboxId === inboxId);
+        if (!key) return json(404, { error: "not_found", message: "API key not found" });
+        key.mailAccess = b.mailAccess;
+        return json(200, key);
+      }
     }
 
     if ((m = path.match(/^\/v1\/threads\/([^/]+)\/messages$/)) && method === "GET") {

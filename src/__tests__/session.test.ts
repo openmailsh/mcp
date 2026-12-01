@@ -80,6 +80,7 @@ describe("visibleTools", () => {
       "reply_to_thread",
       "create_inbox",
       "mint_inbox_key",
+      "set_inbox_key_mail_access",
       "add_domain",
       "verify_domain",
     ]) {
@@ -124,6 +125,7 @@ describe("visibleTools", () => {
         "send_mcp_feedback",
         "list_inboxes",
         "get_inbox",
+        "get_mail_client_settings",
         "list_folders",
         "list_folder_messages",
         "list_scheduled_sends",
@@ -139,7 +141,7 @@ describe("visibleTools", () => {
         "get_domain",
       ].sort(),
     );
-    expect(tools).toHaveLength(19);
+    expect(tools).toHaveLength(20);
   });
 });
 
