@@ -20,6 +20,11 @@ import {
   formatDns,
   formatInbox,
   formatInboxes,
+  formatInboxKey,
+  formatInboxKeys,
+  formatMailClientSettings,
+  type InboxApiKey,
+  type MailClientSettings,
   formatFolders,
   formatFolderMessages,
   type MailFolder,
@@ -163,6 +168,10 @@ function consoleOrigin(): string {
   return (process.env.CONSOLE_ORIGIN || "https://console.openmail.sh").replace(/\/+$/, "");
 }
 
+function inboxSettingsUrl(inboxId: string): string {
+  return `${consoleOrigin()}/inboxes/${encodeURIComponent(inboxId)}/settings`;
+}
+
 /**
  * An OAuth session is a person chatting through a client (Claude, Cursor).
  * Anything a tool returns lands in that transcript, so a raw API key would be
@@ -170,8 +179,14 @@ function consoleOrigin(): string {
  * already authenticated. Keys are for a *different*, headless agent, so send
  * the person to the console, where the token is shown once in the browser.
  */
-function keyViaConsole(inbox: { address?: string | null }): string {
+function keyViaConsole(inbox: { id: string; address?: string | null }, mailAccess = false): string {
   const where = inbox.address ? ` scoped to ${inbox.address}` : "";
+  if (mailAccess) {
+    return [
+      "No key was minted: this session is signed in with OAuth, and a raw key returned here would sit in the chat transcript.",
+      `To give a mail app its password, create a key with IMAP / SMTP access in the console under Inbox settings → IMAP / SMTP (shown once, in your browser): ${inboxSettingsUrl(inbox.id)}`,
+    ].join("\n");
+  }
   return [
     "No key was minted: this session is signed in with OAuth, so it already has access, and a raw key returned here would sit in the chat transcript.",
     `If a separate agent needs its own key, mint one${where} in the console (shown once, in your browser): ${consoleOrigin()}/settings`,
@@ -284,6 +299,7 @@ const TOOL_ANNOTATIONS: Record<ToolName, ToolAnnotations> = {
   auth_me: read("Who am I"),
   list_inboxes: read("List inboxes"),
   get_inbox: read("Show inbox"),
+  get_mail_client_settings: read("Mail app (IMAP / SMTP) settings"),
   create_folder: hints("Create folder", false, false, false, false),
   rename_folder: hints("Rename folder", false, true, true, false),
   delete_folder: hints("Delete folder", false, true, true, false),
@@ -312,6 +328,8 @@ const TOOL_ANNOTATIONS: Record<ToolName, ToolAnnotations> = {
   setup_agent_email: hints("Set up agent inbox", false, false, false, false),
   create_inbox: hints("Create inbox", false, false, false, false),
   mint_inbox_key: hints("Mint inbox API key", false, false, false, false),
+  // Turning access off signs mail apps out; repeating converges on the same state.
+  set_inbox_key_mail_access: hints("Set inbox key IMAP / SMTP access", false, true, true, false),
   add_domain: hints("Add custom domain", false, false, false, false),
   // Updates stored status / read flag; repeating converges on the same state.
   verify_domain: hints("Verify domain DNS", false, false, true, false),
@@ -373,6 +391,9 @@ function serverInstructions(ctx: SessionContext, allowed: Set<ToolName>): string
   }
   if (allowed.has("list_inboxes")) {
     instructions.push("Pass inbox_id when the account has more than one inbox (list_inboxes).");
+  }
+  if (allowed.has("get_mail_client_settings")) {
+    instructions.push("To read or send an inbox's mail in Apple Mail, Outlook, Thunderbird or on a phone, call get_mail_client_settings for the IMAP / SMTP settings.");
   }
   if (allowed.has("add_domain")) {
     instructions.push("Custom domains: add_domain → user publishes DNS → verify_domain.");
@@ -643,6 +664,56 @@ export function createMcpServer(input: {
   );
 
   add(
+    "get_mail_client_settings",
+    toolDesc({
+      purpose: "Settings for reading and sending one inbox's mail in a mail app (Apple Mail, Outlook, Thunderbird, phone mail apps) over IMAP / SMTP.",
+      notFor: "Reading or sending mail from this chat. Use the mailbox tools for that.",
+      when: "The user wants this inbox's mail in their own mail app, or asks for its IMAP, SMTP or server settings.",
+      triggers: "add this inbox to Apple Mail, set up Outlook, IMAP settings, SMTP server, read my agent's mail on my phone",
+      returns: "Username, IMAP and SMTP servers, ports and SSL/TLS, how to get a password, and the inbox's keys with their IMAP / SMTP access when this connection can list them. Never returns a key's value.",
+    }),
+    { inbox_id: INBOX_ID },
+    async (args) => {
+      if (!api) return signIn();
+      const inbox = await resolveInbox(ctx, api, args.inbox_id as string | undefined);
+      const base = `/v1/inboxes/${encodeURIComponent(inbox.id)}`;
+      const settings = (await api.get(`${base}/mail-client`)) as MailClientSettings;
+      const lines = [formatMailClientSettings(settings)];
+      if (inbox.defaulted) lines.push("(default inbox — pass inbox_id for another)");
+
+      let keys: InboxApiKey[] | null = null;
+      let keysNote = "";
+      // Only account and pod keys can list keys; an inbox key always gets 403.
+      if (ctx.apiKeyInboxId) {
+        keysNote = "This connection uses an inbox key, so it can't list or change keys.";
+      } else {
+        try {
+          keys = ((await api.get(`${base}/api-keys`)) as { data?: InboxApiKey[] }).data ?? [];
+        } catch (err) {
+          if (!(err instanceof ApiError)) throw err;
+          keysNote = err.status === 403
+            ? "This connection can't list this inbox's keys."
+            : `Couldn't list this inbox's keys: ${formatApiError(err)}`;
+        }
+      }
+
+      lines.push("");
+      if (keys?.some((key) => key.mailAccess)) {
+        lines.push("A key below already has IMAP / SMTP access. Use its value as the password if you still have it.");
+      }
+      lines.push(`Turn on IMAP / SMTP access in the console under Inbox settings → IMAP / SMTP, where you can also create a key for the mail app (shown once, in your browser): ${inboxSettingsUrl(inbox.id)}`);
+      if (allowed.has("set_inbox_key_mail_access")) {
+        lines.push("Or turn it on for an existing key with set_inbox_key_mail_access and its key_id. That only helps if you still have the key's value: OpenMail shows it once, when the key is created.");
+      }
+      if (allowed.has("mint_inbox_key") && ctx.authKind !== "oauth") {
+        lines.push("Or mint a new key for the mail app with mint_inbox_key and mail_access: true.");
+      }
+      lines.push("", keys ? formatInboxKeys(keys) : keysNote);
+      return text(lines.join("\n"));
+    },
+  );
+
+  add(
     "list_folders",
     toolDesc({
       purpose: "List the standard and custom folders of one inbox, including empty and nested folders.",
@@ -769,26 +840,93 @@ export function createMcpServer(input: {
     "mint_inbox_key",
     toolDesc({
       purpose:
-        "Mint an API key locked to one inbox. Token is shown once. OAuth sessions are sent to the console instead, so the token never enters the chat.",
+        "Mint an API key locked to one inbox, optionally with IMAP / SMTP access so a mail app can use it as the password. Token is shown once. OAuth sessions are sent to the console instead, so the token never enters the chat.",
       notFor: "Account-wide keys. Not needed for this session — it is already authenticated.",
-      when: "Handing a key to a separate headless agent or CI.",
-      triggers: "mint a scoped key, inbox api key",
+      when: "Handing a key to a separate headless agent or CI, or to a mail app (mail_access: true).",
+      triggers: "mint a scoped key, inbox api key, password for Apple Mail or Outlook",
     }),
     {
       inbox_id: INBOX_ID,
       name: z.string().optional().describe("Label for the key so you can recognise it in the console later. Default `mcp`."),
+      mail_access: z
+        .boolean()
+        .optional()
+        .describe("true lets mail apps (Apple Mail, Outlook, Thunderbird) sign in over IMAP / SMTP with this key as the password. Omit for an API-only key."),
     },
     async (args) => {
       if (!api) return signIn();
       const inbox = await resolveInbox(ctx, api, args.inbox_id as string | undefined);
-      if (ctx.authKind === "oauth") return text(keyViaConsole(inbox));
+      const mailAccess = args.mail_access === true;
+      if (ctx.authKind === "oauth") {
+        const existing = mailAccess && allowed.has("set_inbox_key_mail_access")
+          ? "\nTo turn on access for a key that already exists, use set_inbox_key_mail_access."
+          : "";
+        return text(keyViaConsole(inbox, mailAccess) + existing);
+      }
       const key = (await api.post(`/v1/inboxes/${inbox.id}/api-keys`, {
         name: args.name || "mcp",
-      })) as { token?: string; last4?: string };
+        ...(mailAccess ? { mailAccess: true } : {}),
+      })) as { token?: string; last4?: string; mailAccess?: boolean };
       if (!key.token) return text("The key was created, but OpenMail didn't return it. Create a new one in the console: " + consoleOrigin() + "/settings");
-      return text(
-        `Inbox-scoped key (shown once): \`${key.token}\`\nStore it in the agent's env (OPENMAIL_API_KEY); do not paste it into replies or docs.`,
-      );
+      if (!mailAccess) {
+        return text(
+          `Inbox-scoped key (shown once): \`${key.token}\`\nStore it in the agent's env (OPENMAIL_API_KEY); do not paste it into replies or docs.`,
+        );
+      }
+      return text([
+        `Inbox-scoped key with IMAP / SMTP access (shown once): \`${key.token}\``,
+        "Enter it as the password in the mail app, with the inbox address as the username; get_mail_client_settings shows the servers. Do not paste it into replies or docs.",
+        ...(key.mailAccess === true
+          ? []
+          : [`OpenMail didn't confirm IMAP / SMTP access for this key. Check Inbox settings → IMAP / SMTP in the console: ${inboxSettingsUrl(inbox.id)}`]),
+      ].join("\n"));
+    },
+  );
+
+  add(
+    "set_inbox_key_mail_access",
+    toolDesc({
+      purpose: "Turn IMAP / SMTP access on or off for an existing key of one inbox. With access on, mail apps sign in with the inbox address and the key as the password.",
+      notFor: "Creating a key (use mint_inbox_key with mail_access: true) or revoking one.",
+      when: "The user wants a key they already have to work in a mail app, or wants mail apps signed out of an inbox.",
+      triggers: "turn on IMAP, enable SMTP for this key, sign my mail app out, turn off mail access",
+      returns: "The key's name, key_id, last four characters and its new IMAP / SMTP access. Never returns the key's value.",
+    }),
+    {
+      inbox_id: INBOX_ID,
+      key_id: z.string().min(1).describe("key_id of an active key of this inbox, from get_mail_client_settings."),
+      enabled: z
+        .boolean()
+        .describe("true lets mail apps sign in with this key. false signs them out at once; the key keeps working for the API."),
+    },
+    async (args) => {
+      if (!api) return signIn();
+      const inbox = await resolveInbox(ctx, api, args.inbox_id as string | undefined);
+      const keyId = String(args.key_id);
+      const enabled = args.enabled === true;
+      const path = `/v1/inboxes/${encodeURIComponent(inbox.id)}/api-keys/${encodeURIComponent(keyId)}`;
+      let key: InboxApiKey;
+      try {
+        key = (await api.patch(path, { mailAccess: enabled })) as InboxApiKey;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404 && /key/i.test(err.message)) {
+          return text(
+            `No active key ${keyId} on inbox ${inbox.id}. Check the key_id with get_mail_client_settings: keys of other inboxes can't be changed here, and access can only be turned on for a key in the inbox's current pod. (OpenMail error 404, not_found)`,
+            true,
+          );
+        }
+        if (err instanceof ApiError && err.status === 403 && err.code !== "mail_client_access_unavailable") {
+          return text(
+            `${formatApiError(err)}\nThis connection can't change this inbox's keys: that takes an account-wide key or a pod key for the inbox's pod. Or change it in the console under Inbox settings → IMAP / SMTP: ${inboxSettingsUrl(inbox.id)}`,
+            true,
+          );
+        }
+        throw err;
+      }
+      const next = key.mailAccess
+        ? "Mail apps can sign in with the inbox address as the username and this key's value as the password. get_mail_client_settings shows the servers."
+        : "Mail apps using this key are signed out. The key still works for the API.";
+      return text(`IMAP / SMTP access is ${key.mailAccess ? "on" : "off"} for this key on inbox ${inbox.id}.\n${formatInboxKey(key)}\n${next}`);
     },
   );
 

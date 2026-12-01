@@ -68,6 +68,44 @@ export function formatInbox(row: {
   return `Address: ${row.address}${name}\nId: ${row.id}`;
 }
 
+export type MailClientSettings = {
+  inboxId: string;
+  username: string;
+  imap: { host: string; port: number };
+  smtp: { host: string; port: number };
+};
+
+export function formatMailClientSettings(settings: MailClientSettings): string {
+  return [
+    `Mail app settings for ${settings.username}`,
+    `inbox: ${settings.inboxId}`,
+    "",
+    `Incoming mail (IMAP): ${settings.imap.host} · port ${settings.imap.port} · SSL/TLS`,
+    `Outgoing mail (SMTP): ${settings.smtp.host} · port ${settings.smtp.port} · SSL/TLS`,
+    `Username (both servers): ${settings.username}`,
+    "Password (both servers): an API key scoped to this inbox with IMAP / SMTP access turned on. Not the console sign-in.",
+    "Choose SSL/TLS from the start, not STARTTLS. Outgoing mail uses the same username and password.",
+  ].join("\n");
+}
+
+/** An inbox key as the API lists it. Never print `token` or `tokenPrefix`. */
+export type InboxApiKey = {
+  id: string;
+  name?: string | null;
+  last4?: string | null;
+  mailAccess?: boolean;
+};
+
+export function formatInboxKey(key: InboxApiKey): string {
+  const ending = key.last4 ? ` · ends …${key.last4}` : "";
+  return `- ${key.name || "Untitled key"} · key_id: ${key.id}${ending} · IMAP / SMTP: ${key.mailAccess ? "on" : "off"}`;
+}
+
+export function formatInboxKeys(keys: InboxApiKey[]): string {
+  if (!keys.length) return "This inbox has no active keys yet.";
+  return [`Inbox keys (${keys.length}):`, ...keys.map(formatInboxKey)].join("\n");
+}
+
 export function formatThreads(
   rows: Array<{
     id: string;
@@ -353,6 +391,8 @@ function errorHint(code: string, body: unknown): string | null {
       return "Sending is paused on this account until OpenMail support reviews it, so retrying will fail. Contact support@openmail.to. Reading mail still works.";
     case "invalid_domain":
       return "That domain can't be used yet: only verified custom domains work. Check the domain list for its status, or leave the domain out to use an omail.sh address.";
+    case "mail_client_access_unavailable":
+      return "IMAP / SMTP access for mail apps such as Apple Mail, Outlook and Thunderbird is being rolled out and isn't on for this organisation yet, so retrying will fail. The inbox still works through OpenMail. Ask support@openmail.to to turn it on.";
     default:
       return null;
   }

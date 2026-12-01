@@ -177,7 +177,7 @@ const sorted = (names: readonly string[]) => [...names].sort();
 const without = (names: readonly string[], ...drop: string[]) => sorted(names.filter((n) => !drop.includes(n)));
 
 const MAILBOX_WRITES = ["create_folder", "rename_folder", "delete_folder", "move_message", "restore_message", "reschedule_scheduled_send", "cancel_scheduled_send"];
-const WRITE_TOOLS = [...MAILBOX_WRITES, "setup_agent_email", "delete_draft", "create_draft", "edit_draft", "send_draft", "send_email", "reply_to_thread", "forward_message", "mark_thread_read", "create_inbox", "mint_inbox_key", "add_domain", "verify_domain", "update_inbox", "delete_thread", "delete_message"];
+const WRITE_TOOLS = [...MAILBOX_WRITES, "setup_agent_email", "delete_draft", "create_draft", "edit_draft", "send_draft", "send_email", "reply_to_thread", "forward_message", "mark_thread_read", "create_inbox", "mint_inbox_key", "set_inbox_key_mail_access", "add_domain", "verify_domain", "update_inbox", "delete_thread", "delete_message"];
 /** The API refuses these to every OAuth token, so OAuth sessions never list them. */
 const API_KEY_ONLY = ["update_inbox", "delete_thread", "delete_message"];
 
@@ -227,7 +227,7 @@ describe("tools/list", () => {
     const viaQuery = await toolNames(await connect("/mcp?toolsets=docs", ACCOUNT_KEY));
     const viaHeader = await toolNames(await connect("/mcp", ACCOUNT_KEY, { "X-MCP-Toolsets": "docs" }));
     expect(viaQuery).toEqual(
-      sorted(["search_docs", "get_docs", "auth_me", "send_mcp_feedback", "setup_agent_email", "create_inbox", "mint_inbox_key"]),
+      sorted(["search_docs", "get_docs", "auth_me", "send_mcp_feedback", "setup_agent_email", "create_inbox", "mint_inbox_key", "set_inbox_key_mail_access"]),
     );
     expect(viaHeader).toEqual(viaQuery);
   });
@@ -239,7 +239,7 @@ describe("tools/list", () => {
         "search_docs", "get_docs", "auth_me", "send_mcp_feedback",
         "create_folder", "rename_folder", "delete_folder", "move_message",
         "list_scheduled_sends", "reschedule_scheduled_send", "cancel_scheduled_send",
-        "get_inbox", "list_folders", "list_folder_messages", "list_unread_threads", "read_thread", "get_attachment", "get_attachment_text", "search_mail",
+        "get_inbox", "get_mail_client_settings", "list_folders", "list_folder_messages", "list_unread_threads", "read_thread", "get_attachment", "get_attachment_text", "search_mail",
         "list_drafts", "get_draft", "delete_draft", "create_draft", "edit_draft", "send_draft",
         "mark_thread_read", "send_email", "reply_to_thread", "forward_message",
       ]),
@@ -249,7 +249,7 @@ describe("tools/list", () => {
   it("a read-only OAuth token keeps mark_thread_read but loses send, setup, and domain writes", async () => {
     const client = await connect("/mcp", await oauthToken("read"));
     expect(await toolNames(client)).toEqual(
-      without(ALL_TOOLS, ...MAILBOX_WRITES, "setup_agent_email", "delete_draft", "create_draft", "edit_draft", "send_draft", "send_email", "reply_to_thread", "forward_message", "create_inbox", "mint_inbox_key", "add_domain", "verify_domain", ...API_KEY_ONLY),
+      without(ALL_TOOLS, ...MAILBOX_WRITES, "setup_agent_email", "delete_draft", "create_draft", "edit_draft", "send_draft", "send_email", "reply_to_thread", "forward_message", "create_inbox", "mint_inbox_key", "set_inbox_key_mail_access", "add_domain", "verify_domain", ...API_KEY_ONLY),
     );
   });
 
@@ -268,6 +268,7 @@ describe("setup permission guidance", () => {
     { name: "setup_agent_email", arguments: { execute: true, mailboxName: "blocked" } },
     { name: "create_inbox", arguments: { mailboxName: "blocked" } },
     { name: "mint_inbox_key", arguments: { inbox_id: "inbox-a" } },
+    { name: "set_inbox_key_mail_access", arguments: { inbox_id: "inbox-a", key_id: "key-a", enabled: true } },
   ];
 
   it("explains missing setup consent for unadvertised setup calls without contacting inbox APIs", async () => {
@@ -1157,6 +1158,217 @@ describe("mailbox tools", () => {
     expect(result.isError).toBe(false);
     expect(result.text).toContain("om_minted_");
     expect(api.calls("POST", /^\/v1\/inboxes\/inbox-1\/api-keys$/)).toHaveLength(1);
+  });
+});
+
+describe("mail apps (IMAP / SMTP)", () => {
+  function seedKeys() {
+    api.state.apiKeys = [
+      { id: "key-laptop", name: "Laptop", podId: "pod-1", inboxId: "inbox-a", tokenPrefix: "om_laptop1", last4: "wxyz", mailAccess: true },
+      { id: "key-agent", name: null, podId: "pod-1", inboxId: "inbox-a", tokenPrefix: "om_agent12", last4: "1234", mailAccess: false },
+      { id: "key-b", name: "B", podId: null, inboxId: "inbox-b", tokenPrefix: "om_bbbbbbb", last4: "bbbb", mailAccess: false },
+    ];
+  }
+  const podKey = (podId: string) => {
+    const token = `om_pod_${podId}_${testSequence}`;
+    api.state.tokens[token] = { customerId: "cust-1", plan: "developer", apiKeyScope: { podId, inboxId: null }, mcpScopes: null };
+    return token;
+  };
+
+  it("get_mail_client_settings gives the servers, SSL/TLS, the password rule and the inbox's keys", async () => {
+    seedKeys();
+    const client = await connect("/mcp", ACCOUNT_KEY);
+    const result = await call(client, "get_mail_client_settings", { inbox_id: "inbox-a" });
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain("Incoming mail (IMAP): imap.openmail.sh · port 993 · SSL/TLS");
+    expect(result.text).toContain("Outgoing mail (SMTP): smtp.openmail.sh · port 465 · SSL/TLS");
+    expect(result.text).toContain("Username (both servers): a@omail.sh");
+    expect(result.text).toContain("not STARTTLS");
+    expect(result.text).toContain("Inbox settings → IMAP / SMTP");
+    expect(result.text).toContain("console.openmail.sh/inboxes/inbox-a/settings");
+    expect(result.text).toContain("set_inbox_key_mail_access");
+    expect(result.text).toContain("mint_inbox_key and mail_access: true");
+    expect(result.text).toContain("- Laptop · key_id: key-laptop · ends …wxyz · IMAP / SMTP: on");
+    expect(result.text).toContain("- Untitled key · key_id: key-agent · ends …1234 · IMAP / SMTP: off");
+    expect(result.text).not.toContain("key-b");
+    expect(result.text).not.toContain("om_");
+    expect(api.calls("GET", /^\/v1\/inboxes\/inbox-a\/mail-client$/)).toHaveLength(1);
+    expect(api.calls("GET", /^\/v1\/inboxes\/inbox-a\/api-keys$/)).toHaveLength(1);
+  });
+
+  it("get_mail_client_settings defaults to the first inbox and says so", async () => {
+    const client = await connect("/mcp", ACCOUNT_KEY);
+    const result = await call(client, "get_mail_client_settings");
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain("Mail app settings for a@omail.sh");
+    expect(result.text).toContain("default inbox");
+    expect(result.text).toContain("This inbox has no active keys yet.");
+  });
+
+  it("an inbox key reads its own settings without listing keys, and cannot reach another inbox", async () => {
+    const client = await connect("/mcp", INBOX_A_KEY);
+    expect(await toolNames(client)).toContain("get_mail_client_settings");
+    expect(await toolNames(client)).not.toContain("set_inbox_key_mail_access");
+    const result = await call(client, "get_mail_client_settings");
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain("Username (both servers): a@omail.sh");
+    expect(result.text).toContain("can't list or change keys");
+    expect(result.text).toContain("Inbox settings → IMAP / SMTP");
+    expect(result.text).not.toContain("set_inbox_key_mail_access");
+    expect(result.text).not.toContain("mint_inbox_key");
+    expect(api.calls("GET", /api-keys/)).toHaveLength(0);
+
+    const other = await call(client, "get_mail_client_settings", { inbox_id: "inbox-b" });
+    expect(other.isError).toBe(true);
+    expect(api.calls("GET", /^\/v1\/inboxes\/inbox-b/)).toHaveLength(0);
+  });
+
+  it("a key listing refused with 403 still returns the settings", async () => {
+    api.state.mailboxResponse = { method: "GET", path: "/v1/inboxes/inbox-a/api-keys", status: 403, result: { error: "forbidden", message: "No" } };
+    const client = await connect("/mcp", ACCOUNT_KEY);
+    const result = await call(client, "get_mail_client_settings", { inbox_id: "inbox-a" });
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain("imap.openmail.sh");
+    expect(result.text).toContain("This connection can't list this inbox's keys.");
+  });
+
+  it("over read-only OAuth lists keys but only points to the console for changes", async () => {
+    seedKeys();
+    const client = await connect("/mcp", await oauthToken("read"));
+    const result = await call(client, "get_mail_client_settings", { inbox_id: "inbox-a" });
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain("key_id: key-laptop");
+    expect(result.text).toContain("console.openmail.sh/inboxes/inbox-a/settings");
+    expect(result.text).not.toContain("set_inbox_key_mail_access");
+    expect(result.text).not.toContain("mint_inbox_key");
+    expect(result.text).not.toContain("om_");
+  });
+
+  it("explains when the organisation does not have IMAP / SMTP access yet", async () => {
+    api.state.mailClientUnavailable = true;
+    const client = await connect("/mcp", ACCOUNT_KEY);
+    const result = await call(client, "get_mail_client_settings", { inbox_id: "inbox-a" });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("IMAP / SMTP access isn't available for this organisation.");
+    expect(result.text).toContain("mail_client_access_unavailable");
+    expect(result.text).toContain("being rolled out");
+  });
+
+  it("mint_inbox_key with mail_access mints a key mail apps can use, once", async () => {
+    const client = await connect("/mcp", ACCOUNT_KEY);
+    const result = await call(client, "mint_inbox_key", { inbox_id: "inbox-a", name: "Laptop", mail_access: true });
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain("with IMAP / SMTP access (shown once): `om_minted_");
+    expect(result.text).toContain("get_mail_client_settings");
+    expect(result.text).not.toContain("didn't confirm");
+    expect(api.calls("POST", /api-keys$/).map((r) => r.body)).toEqual([{ name: "Laptop", mailAccess: true }]);
+
+    await call(client, "mint_inbox_key", { inbox_id: "inbox-a" });
+    expect(api.calls("POST", /api-keys$/)[1].body).toEqual({ name: "mcp" });
+  });
+
+  it("mint_inbox_key with mail_access reports a missing feature without minting", async () => {
+    api.state.mailClientUnavailable = true;
+    const client = await connect("/mcp", ACCOUNT_KEY);
+    const result = await call(client, "mint_inbox_key", { inbox_id: "inbox-a", mail_access: true });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("mail_client_access_unavailable");
+    expect(api.state.apiKeys ?? []).toHaveLength(0);
+  });
+
+  it("mint_inbox_key with mail_access over OAuth sends the user to the inbox's IMAP / SMTP settings", async () => {
+    const client = await connect("/mcp", await oauthToken("read setup send"));
+    const result = await call(client, "mint_inbox_key", { inbox_id: "inbox-a", mail_access: true });
+    expect(result.isError).toBe(false);
+    expect(result.text).not.toContain("om_");
+    expect(result.text).toContain("Inbox settings → IMAP / SMTP");
+    expect(result.text).toContain("console.openmail.sh/inboxes/inbox-a/settings");
+    expect(result.text).toContain("set_inbox_key_mail_access");
+    expect(api.calls("POST", /api-keys$/)).toHaveLength(0);
+  });
+
+  it("set_inbox_key_mail_access turns access on and off without returning a token", async () => {
+    seedKeys();
+    const client = await connect("/mcp", ACCOUNT_KEY);
+    const on = await call(client, "set_inbox_key_mail_access", { inbox_id: "inbox-a", key_id: "key-agent", enabled: true });
+    expect(on.isError).toBe(false);
+    expect(on.text).toContain("IMAP / SMTP access is on");
+    expect(on.text).toContain("key_id: key-agent");
+    expect(on.text).not.toContain("om_");
+    const off = await call(client, "set_inbox_key_mail_access", { inbox_id: "inbox-a", key_id: "key-agent", enabled: false });
+    expect(off.text).toContain("IMAP / SMTP access is off");
+    expect(off.text).toContain("signed out");
+    expect(api.calls("PATCH", /api-keys/).map((r) => [r.path, r.body])).toEqual([
+      ["/v1/inboxes/inbox-a/api-keys/key-agent", { mailAccess: true }],
+      ["/v1/inboxes/inbox-a/api-keys/key-agent", { mailAccess: false }],
+    ]);
+  });
+
+  it("set_inbox_key_mail_access works over OAuth with setup, never printing a key value", async () => {
+    seedKeys();
+    const client = await connect("/mcp", await oauthToken("read setup"));
+    const result = await call(client, "set_inbox_key_mail_access", { inbox_id: "inbox-a", key_id: "key-agent", enabled: true });
+    expect(result.isError).toBe(false);
+    expect(result.text).not.toContain("om_");
+    expect(api.state.apiKeys?.find((k) => k.id === "key-agent")?.mailAccess).toBe(true);
+  });
+
+  it("set_inbox_key_mail_access explains a missing feature, but turning off still works", async () => {
+    seedKeys();
+    api.state.mailClientUnavailable = true;
+    const client = await connect("/mcp", ACCOUNT_KEY);
+    const on = await call(client, "set_inbox_key_mail_access", { inbox_id: "inbox-a", key_id: "key-agent", enabled: true });
+    expect(on.isError).toBe(true);
+    expect(on.text).toContain("being rolled out");
+    expect(on.text).not.toContain("account-wide key");
+    const off = await call(client, "set_inbox_key_mail_access", { inbox_id: "inbox-a", key_id: "key-laptop", enabled: false });
+    expect(off.isError).toBe(false);
+    expect(api.state.apiKeys?.find((k) => k.id === "key-laptop")?.mailAccess).toBe(false);
+  });
+
+  it("set_inbox_key_mail_access points to get_mail_client_settings for a key of another inbox", async () => {
+    seedKeys();
+    const client = await connect("/mcp", ACCOUNT_KEY);
+    const result = await call(client, "set_inbox_key_mail_access", { inbox_id: "inbox-a", key_id: "key-b", enabled: true });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("No active key key-b on inbox inbox-a");
+    expect(result.text).toContain("get_mail_client_settings");
+    expect(api.state.apiKeys?.find((k) => k.id === "key-b")?.mailAccess).toBe(false);
+  });
+
+  it("set_inbox_key_mail_access explains a 403 for a pod key from another pod", async () => {
+    seedKeys();
+    const client = await connect("/mcp", podKey("pod-2"));
+    const result = await call(client, "set_inbox_key_mail_access", { inbox_id: "inbox-a", key_id: "key-agent", enabled: true });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("OpenMail error 403, forbidden");
+    expect(result.text).toContain("pod key for the inbox's pod");
+    expect(result.text).toContain("Inbox settings → IMAP / SMTP");
+    expect(api.state.apiKeys?.find((k) => k.id === "key-agent")?.mailAccess).toBe(false);
+  });
+
+  it("a pod key for the inbox's pod can list and change keys", async () => {
+    seedKeys();
+    const client = await connect("/mcp", podKey("pod-1"));
+    expect((await call(client, "get_mail_client_settings", { inbox_id: "inbox-a" })).text).toContain("key_id: key-agent");
+    const result = await call(client, "set_inbox_key_mail_access", { inbox_id: "inbox-a", key_id: "key-agent", enabled: true });
+    expect(result.isError).toBe(false);
+  });
+
+  it("set_inbox_key_mail_access respects the URL inbox lock", async () => {
+    seedKeys();
+    const client = await connect("/mcp/inbox/inbox-b", ACCOUNT_KEY);
+    const result = await call(client, "set_inbox_key_mail_access", { inbox_id: "inbox-a", key_id: "key-agent", enabled: true });
+    expect(result.isError).toBe(true);
+    expect(api.calls("PATCH", /api-keys/)).toHaveLength(0);
+  });
+
+  it("is annotated as a reversible write and advertised in the server instructions", async () => {
+    const client = await connect("/mcp", ACCOUNT_KEY);
+    const { tools } = await client.listTools();
+    expect(tools.find((tool) => tool.name === "set_inbox_key_mail_access")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false });
+    expect(tools.find((tool) => tool.name === "get_mail_client_settings")?.annotations).toMatchObject({ readOnlyHint: true });
+    expect(client.getInstructions()).toContain("get_mail_client_settings");
   });
 });
 

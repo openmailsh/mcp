@@ -22,6 +22,7 @@ export const ALL_TOOLS = [
   "send_mcp_feedback",
   "list_inboxes",
   "get_inbox",
+  "get_mail_client_settings",
   "list_folders",
   "list_folder_messages",
   "create_folder",
@@ -34,6 +35,7 @@ export const ALL_TOOLS = [
   "cancel_scheduled_send",
   "create_inbox",
   "mint_inbox_key",
+  "set_inbox_key_mail_access",
   "send_email",
   "create_draft",
   "edit_draft",
@@ -131,14 +133,14 @@ export function sessionToolAccess(ctx: SessionContext) {
   const canSetup = !ctx.readonly && hasScope(ctx, "setup") && !ctx.apiKeyInboxId;
   if (canSetup && !inboxLocked) tools.push("setup_agent_email");
   if (canSetup && !ctx.inboxId) tools.push("create_inbox");
-  if (canSetup) tools.push("mint_inbox_key");
+  if (canSetup) tools.push("mint_inbox_key", "set_inbox_key_mail_access");
 
   if (ctx.toolsets.has("mailbox")) {
     if (!inboxLocked) tools.push("list_inboxes");
     tools.push("list_folders", "list_folder_messages", "list_scheduled_sends");
     addWrites("folders", "create_folder", "rename_folder", "delete_folder", "move_message");
     if (!ctx.apiKeyInboxId) addWrites("folders", "restore_message");
-    tools.push("get_inbox", "list_unread_threads", "read_thread", "get_attachment", "get_attachment_text", "search_mail", "list_drafts", "get_draft");
+    tools.push("get_inbox", "get_mail_client_settings", "list_unread_threads", "read_thread", "get_attachment", "get_attachment_text", "search_mail", "list_drafts", "get_draft");
     // Marking read is a write (PATCH /v1/threads/:id); readonly sessions get none.
     if (!ctx.readonly) tools.push("mark_thread_read");
     addWrites("send", "reschedule_scheduled_send", "cancel_scheduled_send", "send_email", "reply_to_thread",
@@ -166,20 +168,22 @@ export function visibleTools(ctx: SessionContext): ToolName[] {
   return sessionToolAccess(ctx).tools;
 }
 
+const SETUP_TOOLS = ["setup_agent_email", "create_inbox", "mint_inbox_key", "set_inbox_key_mail_access"] as const;
+
 /** Explain denied setup calls without registering or executing those tools. */
 export function setupToolUnavailableReason(ctx: SessionContext, name: string): string | null {
-  if (name !== "setup_agent_email" && name !== "create_inbox" && name !== "mint_inbox_key") return null;
-  if (visibleTools(ctx).includes(name)) return null;
+  if (!(SETUP_TOOLS as readonly string[]).includes(name)) return null;
+  if (visibleTools(ctx).includes(name as ToolName)) return null;
   if (ctx.authKind === "none") {
     return "To set up inboxes, sign in to OpenMail at https://mcp.openmail.sh/mcp. This public connection only provides documentation.";
   }
   if (ctx.readonly) {
-    return "Inbox setup is unavailable on this read-only connection. If the user wants to create inboxes or keys, use a writable connection with setup permission.";
+    return "Inbox setup is unavailable on this read-only connection. If the user wants to create inboxes or keys, or change their IMAP / SMTP access, use a writable connection with setup permission.";
   }
   if (ctx.apiKeyInboxId || ctx.inboxId) {
     return "This connection is restricted to one inbox and cannot perform this setup operation. Use the existing inbox; if the user needs inbox setup, connect at https://mcp.openmail.sh/mcp with an account-level credential and setup permission.";
   }
-  return 'This OAuth connection is missing the setup permission. Use an existing inbox, or, if the user wants to create inboxes or keys, ask them to reconnect OpenMail and enable "Set up inboxes". Then refresh the available tools. Refreshing the access token alone does not add permissions.';
+  return 'This OAuth connection is missing the setup permission. Use an existing inbox, or, if the user wants to create inboxes or keys, or change their IMAP / SMTP access, ask them to reconnect OpenMail and enable "Set up inboxes". Then refresh the available tools. Refreshing the access token alone does not add permissions.';
 }
 
 export function looksLikeJwt(token: string): boolean {
