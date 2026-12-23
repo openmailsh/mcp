@@ -284,15 +284,19 @@ async function resolveInboxId(
  * session explains the bad lock.
  */
 export async function resolveUrlInboxLock(api: OpenMailApi, ref: string): Promise<string> {
-  let decoded = ref;
+  let decoded: string;
   try {
     decoded = decodeURIComponent(ref);
   } catch {
-    // Malformed escape: keep the raw segment, it will 404 like any bad id.
+    return ref;
   }
-  if (!decoded.includes("@")) return decoded;
+  // Ids are used raw, as before. Only a plain address is decoded: a decoded
+  // `/` or `..` would otherwise steer tool calls to other API paths.
+  if (!/^[^@\s/\\?#]+@[^@\s/\\?#]+$/.test(decoded)) return ref;
   const wanted = decoded.toLowerCase();
-  for (let offset = 0; offset < 10_000; offset += 100) {
+  // One extra API call per request for typical organisations. Capped so a
+  // huge organisation cannot turn every tool call into dozens of list calls.
+  for (let offset = 0; offset < 1_000; offset += 100) {
     const page = (await api.get(`/v1/inboxes?limit=100&offset=${offset}`)) as {
       data?: Array<{ id: string; address?: string | null }>;
     };

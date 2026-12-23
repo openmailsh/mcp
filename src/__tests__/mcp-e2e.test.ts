@@ -580,6 +580,14 @@ describe("inbox lock", () => {
     expect((await call(client, "read_thread", { thread_id: "thread-b1" })).text).toMatch(/doesn't have access to that inbox/i);
   });
 
+  it("an encoded path in the URL lock is not decoded into other API paths", async () => {
+    const client = await connect("/mcp/inbox/inbox-a%2F..%2Finbox-b", ACCOUNT_KEY);
+    const result = await call(client, "list_unread_threads");
+    expect(result.isError).toBe(true);
+    expect(result.text).not.toContain("Other inbox thread");
+    expect(api.calls("GET", /^\/v1\/inboxes\/inbox-b/)).toHaveLength(0);
+  });
+
   it("an OAuth URL lock to an address the organisation does not have explains the lock", async () => {
     const client = await connect("/mcp/inbox/aa@omail.sh", await oauthToken("read send folders"));
     const me = await call(client, "auth_me");
