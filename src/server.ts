@@ -457,6 +457,15 @@ export function createMcpServer(input: {
     });
   };
 
+  // A URL lock (/mcp/inbox/{id}) is taken on trust from the path, so it can
+  // name an inbox this organisation does not have: a typo, an address instead
+  // of an id, or an inbox in another organisation than the one signed in.
+  const missingUrlLock = () =>
+    `This connection is locked by its URL to inbox ${ctx.inboxId}, but this organisation (${me?.customerId ?? "unknown"}) has no inbox with that id. ` +
+    "Check the id in the OpenMail console, make sure you signed in to the organisation that owns it, or connect to https://mcp.openmail.sh/mcp without an inbox in the URL.";
+  const isInboxNotFound = (err: unknown) =>
+    err instanceof ApiError && err.status === 404 && err.message === "Inbox not found";
+
   const add = (
     name: ToolName,
     description: string,
@@ -471,6 +480,7 @@ export function createMcpServer(input: {
         try {
           return await handler(args as Record<string, unknown>);
         } catch (err) {
+          if (ctx.inboxId && isInboxNotFound(err)) return text(missingUrlLock(), true);
           return fail(err);
         }
       },
@@ -524,7 +534,16 @@ export function createMcpServer(input: {
     {},
     async () => {
       if (!me) return signIn();
-      return text(formatMe({ ...me, inboxId: ctx.inboxId || ctx.apiKeyInboxId }));
+      const report = formatMe({ ...me, inboxId: ctx.inboxId || ctx.apiKeyInboxId });
+      if (ctx.inboxId && api) {
+        try {
+          await api.get(`/v1/inboxes/${encodeURIComponent(ctx.inboxId)}`);
+        } catch (err) {
+          if (isInboxNotFound(err)) return text(`${report}\n\n${missingUrlLock()}`, true);
+          // Anything else (403, 5xx) is not evidence the lock is wrong.
+        }
+      }
+      return text(report);
     },
   );
 

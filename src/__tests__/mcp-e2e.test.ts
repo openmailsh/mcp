@@ -538,6 +538,26 @@ describe("inbox lock", () => {
     expect((await call(client, "get_inbox")).text).toContain("a@omail.sh");
     expect((await call(client, "get_inbox", { inbox_id: "inbox-a" })).isError).toBe(false);
   });
+
+  it("a URL lock to an inbox the organisation does not have says so instead of a bare 404", async () => {
+    const client = await connect("/mcp/inbox/inbox-gone", ACCOUNT_KEY);
+    const me = await call(client, "auth_me");
+    expect(me.isError).toBe(true);
+    expect(me.text).toContain("locked inbox: inbox-gone");
+    expect(me.text).toMatch(/has no inbox with that id/);
+    for (const tool of ["get_inbox", "list_unread_threads"]) {
+      const result = await call(client, tool);
+      expect(result.isError).toBe(true);
+      expect(result.text).toMatch(/locked by its URL to inbox inbox-gone/);
+    }
+  });
+
+  it("auth_me on a valid URL lock reports the lock without an error", async () => {
+    const client = await connect("/mcp/inbox/inbox-a", ACCOUNT_KEY);
+    const me = await call(client, "auth_me");
+    expect(me.isError).toBe(false);
+    expect(me.text).toContain("locked inbox: inbox-a");
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -385,6 +385,7 @@ export async function startFakeOpenMailApi(initial: FakeState = emptyState()): P
     }
 
     if ((m = path.match(/^\/v1\/inboxes\/([^/]+)\/threads$/)) && method === "GET") {
+      if (!state.inboxes.some((i) => i.id === m![1])) return json(404, { error: "not_found", message: "Inbox not found" });
       const isRead = url.searchParams.get("isRead");
       const data = Object.values(state.threads)
         .filter((t) => t.inboxId === m![1])
