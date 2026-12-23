@@ -279,9 +279,9 @@ async function resolveInboxId(
 
 /**
  * `/mcp/inbox/{ref}` takes an id, but people paste the address they can see
- * (`agent@omail.sh`). Map an address to its id so the lock means what they
- * meant. An address with no match is returned as-is: tools then 404 and the
- * session explains the bad lock.
+ * (`agent@omail.sh`). Map an address (primary or active alias) to its inbox id
+ * so the lock means what they meant. No match returns the address unchanged:
+ * tools then 404 and the session explains the bad lock. API failures throw.
  */
 export async function resolveUrlInboxLock(api: OpenMailApi, ref: string): Promise<string> {
   let decoded: string;
@@ -294,18 +294,16 @@ export async function resolveUrlInboxLock(api: OpenMailApi, ref: string): Promis
   // `/` or `..` would otherwise steer tool calls to other API paths.
   if (!/^[^@\s/\\?#]+@[^@\s/\\?#]+$/.test(decoded)) return ref;
   const wanted = decoded.toLowerCase();
-  // One extra API call per request for typical organisations. Capped so a
-  // huge organisation cannot turn every tool call into dozens of list calls.
-  for (let offset = 0; offset < 1_000; offset += 100) {
-    const page = (await api.get(`/v1/inboxes?limit=100&offset=${offset}`)) as {
-      data?: Array<{ id: string; address?: string | null }>;
-    };
-    const rows = page.data ?? [];
-    const match = rows.find((row) => row.address?.toLowerCase() === wanted);
-    if (match) return match.id;
-    if (rows.length < 100) break;
-  }
-  return decoded;
+  const listed = (await api.get(`/v1/inboxes?address=${encodeURIComponent(wanted)}&limit=1`)) as {
+    data?: Array<{ id: string; address?: string | null; aliases?: Array<{ address: string; active: boolean }> }>;
+  };
+  // Check the match here too: an API without the filter returns any inbox.
+  const match = listed.data?.find(
+    (row) =>
+      row.address?.toLowerCase() === wanted ||
+      row.aliases?.some((alias) => alias.active && alias.address.toLowerCase() === wanted),
+  );
+  return match ? match.id : decoded;
 }
 
 /**

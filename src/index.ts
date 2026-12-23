@@ -303,7 +303,20 @@ export function createApp(): express.Express {
     };
     const api = ctx.token ? createOpenMailApi(API_URL, ctx.token) : null;
     if (api && ctx.inboxId) {
-      ctx.inboxId = await resolveUrlInboxLock(api, ctx.inboxId).catch(() => ctx.inboxId);
+      try {
+        ctx.inboxId = await resolveUrlInboxLock(api, ctx.inboxId);
+      } catch (err) {
+        // Not knowing which inbox the lock means is not "no such inbox":
+        // answer like the auth outage path so clients retry later.
+        const rateLimited = err instanceof ApiError && err.status === 429;
+        res.status(rateLimited ? 429 : 503).json({
+          error: rateLimited ? "rate_limited" : "upstream_unavailable",
+          error_description: rateLimited
+            ? "Too many requests to OpenMail. Try again in a minute."
+            : "OpenMail is temporarily unavailable. Try again in a minute.",
+        });
+        return;
+      }
     }
     const server = createMcpServer({ ctx, api, me: auth.me });
     instrumentServer(server, { ctx, me: auth.me });
