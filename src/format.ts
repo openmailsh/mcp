@@ -468,7 +468,7 @@ Prefer an **inbox-scoped** key so the agent cannot see other inboxes.
 
 - \`https://mcp.openmail.sh/mcp/readonly\`
 - \`https://mcp.openmail.sh/mcp?readonly=true\`
-- \`https://mcp.openmail.sh/mcp/inbox/INBOX_ID\`
+- \`https://mcp.openmail.sh/mcp/inbox/INBOX_ID\` (or the inbox address)
 - \`?toolsets=mailbox,docs\`
 - \`https://mcp.openmail.sh/mcp/public\` — docs only, no sign-in
 
