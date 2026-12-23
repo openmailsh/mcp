@@ -278,6 +278,33 @@ async function resolveInboxId(
 }
 
 /**
+ * `/mcp/inbox/{ref}` takes an id, but people paste the address they can see
+ * (`agent@omail.sh`). Map an address to its id so the lock means what they
+ * meant. An address with no match is returned as-is: tools then 404 and the
+ * session explains the bad lock.
+ */
+export async function resolveUrlInboxLock(api: OpenMailApi, ref: string): Promise<string> {
+  let decoded = ref;
+  try {
+    decoded = decodeURIComponent(ref);
+  } catch {
+    // Malformed escape: keep the raw segment, it will 404 like any bad id.
+  }
+  if (!decoded.includes("@")) return decoded;
+  const wanted = decoded.toLowerCase();
+  for (let offset = 0; offset < 10_000; offset += 100) {
+    const page = (await api.get(`/v1/inboxes?limit=100&offset=${offset}`)) as {
+      data?: Array<{ id: string; address?: string | null }>;
+    };
+    const rows = page.data ?? [];
+    const match = rows.find((row) => row.address?.toLowerCase() === wanted);
+    if (match) return match.id;
+    if (rows.length < 100) break;
+  }
+  return decoded;
+}
+
+/**
  * Hints clients use to decide how much to ask the user before running a tool.
  * Without them ChatGPT and Claude treat every tool as a destructive write and
  * prompt on each call — including reads. Every hint is set explicitly so no
@@ -461,8 +488,8 @@ export function createMcpServer(input: {
   // name an inbox this organisation does not have: a typo, an address instead
   // of an id, or an inbox in another organisation than the one signed in.
   const missingUrlLock = () =>
-    `This connection is locked by its URL to inbox ${ctx.inboxId}, but this organisation (${me?.customerId ?? "unknown"}) has no inbox with that id. ` +
-    "Check the id in the OpenMail console, make sure you signed in to the organisation that owns it, or connect to https://mcp.openmail.sh/mcp without an inbox in the URL.";
+    `This connection is locked by its URL to inbox ${ctx.inboxId}, but this organisation (${me?.customerId ?? "unknown"}) has no inbox with that id or address. ` +
+    "Check the inbox in the OpenMail console, make sure you signed in to the organisation that owns it, or connect to https://mcp.openmail.sh/mcp without an inbox in the URL.";
   const isInboxNotFound = (err: unknown) =>
     err instanceof ApiError && err.status === 404 && err.message === "Inbox not found";
 

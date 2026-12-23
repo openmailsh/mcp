@@ -558,6 +558,39 @@ describe("inbox lock", () => {
     expect(me.isError).toBe(false);
     expect(me.text).toContain("locked inbox: inbox-a");
   });
+
+  // Production, 23 Dec 2026: an OAuth client connected to
+  // /mcp/inbox/<address>, auth_me reported the lock, and every mailbox tool
+  // failed with a bare "Inbox not found" because the address was used as an id.
+  it.each([
+    ["the address", "/mcp/inbox/a@omail.sh"],
+    ["the address in mixed case", "/mcp/inbox/A@Omail.SH"],
+    ["the percent-encoded address", "/mcp/inbox/a%40omail.sh"],
+  ])("an OAuth URL lock given %s resolves to that inbox", async (_label, path) => {
+    const client = await connect(path, await oauthToken("read send folders"));
+    expect((await call(client, "auth_me")).text).toContain("locked inbox: inbox-a");
+    const inbox = await call(client, "get_inbox");
+    expect(inbox.isError).toBe(false);
+    expect(inbox.text).toContain("a@omail.sh");
+    const unread = await call(client, "list_unread_threads");
+    expect(unread.isError).toBe(false);
+    expect(unread.text).toContain("Invoice question");
+    expect(unread.text).not.toContain("Other inbox thread");
+    // The lock still restricts the account-wide token to that inbox.
+    expect((await call(client, "read_thread", { thread_id: "thread-b1" })).text).toMatch(/doesn't have access to that inbox/i);
+  });
+
+  it("an OAuth URL lock to an address the organisation does not have explains the lock", async () => {
+    const client = await connect("/mcp/inbox/aa@omail.sh", await oauthToken("read send folders"));
+    const me = await call(client, "auth_me");
+    expect(me.isError).toBe(true);
+    expect(me.text).toMatch(/locked by its URL to inbox aa@omail\.sh/);
+    for (const tool of ["get_inbox", "list_unread_threads"]) {
+      const result = await call(client, tool);
+      expect(result.isError).toBe(true);
+      expect(result.text).toMatch(/has no inbox with that id or address/);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

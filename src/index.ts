@@ -2,7 +2,7 @@ import express from "express";
 import crypto from "node:crypto";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { createMcpServer, SERVER_VERSION } from "./server.js";
+import { createMcpServer, resolveUrlInboxLock, SERVER_VERSION } from "./server.js";
 import { instrumentServer } from "./analytics.js";
 import { ApiError, createOpenMailApi, type MeResponse } from "./openmail.js";
 import { INSTALL_MARKDOWN } from "./format.js";
@@ -302,6 +302,9 @@ export function createApp(): express.Express {
       ...auth.ctxAuth,
     };
     const api = ctx.token ? createOpenMailApi(API_URL, ctx.token) : null;
+    if (api && ctx.inboxId) {
+      ctx.inboxId = await resolveUrlInboxLock(api, ctx.inboxId).catch(() => ctx.inboxId);
+    }
     const server = createMcpServer({ ctx, api, me: auth.me });
     instrumentServer(server, { ctx, me: auth.me });
     const transport = new StreamableHTTPServerTransport({
