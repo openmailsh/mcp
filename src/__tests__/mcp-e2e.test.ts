@@ -538,6 +538,106 @@ describe("inbox lock", () => {
     expect((await call(client, "get_inbox")).text).toContain("a@omail.sh");
     expect((await call(client, "get_inbox", { inbox_id: "inbox-a" })).isError).toBe(false);
   });
+
+  it("a URL lock to an inbox the organisation does not have says so instead of a bare 404", async () => {
+    const client = await connect("/mcp/inbox/inbox-gone", ACCOUNT_KEY);
+    const me = await call(client, "auth_me");
+    expect(me.isError).toBe(true);
+    expect(me.text).toContain("locked inbox: inbox-gone");
+    expect(me.text).toMatch(/has no inbox with that id/);
+    for (const tool of ["get_inbox", "list_unread_threads"]) {
+      const result = await call(client, tool);
+      expect(result.isError).toBe(true);
+      expect(result.text).toMatch(/locked by its URL to inbox inbox-gone/);
+    }
+  });
+
+  it("auth_me on a valid URL lock reports the lock without an error", async () => {
+    const client = await connect("/mcp/inbox/inbox-a", ACCOUNT_KEY);
+    const me = await call(client, "auth_me");
+    expect(me.isError).toBe(false);
+    expect(me.text).toContain("locked inbox: inbox-a");
+  });
+
+  // Production, 23 Dec 2026: an OAuth client connected to
+  // /mcp/inbox/<address>, auth_me reported the lock, and every mailbox tool
+  // failed with a bare "Inbox not found" because the address was used as an id.
+  it.each([
+    ["the address", "/mcp/inbox/a@omail.sh"],
+    ["the address in mixed case", "/mcp/inbox/A@Omail.SH"],
+    ["the percent-encoded address", "/mcp/inbox/a%40omail.sh"],
+  ])("an OAuth URL lock given %s resolves to that inbox", async (_label, path) => {
+    const client = await connect(path, await oauthToken("read send folders"));
+    expect((await call(client, "auth_me")).text).toContain("locked inbox: inbox-a");
+    const inbox = await call(client, "get_inbox");
+    expect(inbox.isError).toBe(false);
+    expect(inbox.text).toContain("a@omail.sh");
+    const unread = await call(client, "list_unread_threads");
+    expect(unread.isError).toBe(false);
+    expect(unread.text).toContain("Invoice question");
+    expect(unread.text).not.toContain("Other inbox thread");
+    // The lock still restricts the account-wide token to that inbox.
+    expect((await call(client, "read_thread", { thread_id: "thread-b1" })).text).toMatch(/doesn't have access to that inbox/i);
+  });
+
+  it("an address lock costs one filtered lookup per request", async () => {
+    const client = await connect("/mcp/inbox/a@omail.sh", ACCOUNT_KEY);
+    const before = api.calls("GET", /^\/v1\/inboxes\?/).length;
+    await call(client, "get_inbox");
+    const lookups = api.calls("GET", /^\/v1\/inboxes\?/).slice(before);
+    expect(lookups.map((c) => c.path)).toEqual(["/v1/inboxes?address=a%40omail.sh&limit=1"]);
+  });
+
+  it("an address lock follows an active alias, not an expired one", async () => {
+    api.state.inboxes[0].aliases = [
+      { address: "old-a@omail.sh", active: true },
+      { address: "older-a@omail.sh", active: false },
+    ];
+    const active = await connect("/mcp/inbox/old-a@omail.sh", ACCOUNT_KEY);
+    expect((await call(active, "get_inbox")).text).toContain("a@omail.sh");
+    const expired = await connect("/mcp/inbox/older-a@omail.sh", ACCOUNT_KEY);
+    expect((await call(expired, "get_inbox")).text).toMatch(/has no inbox with that id or address/);
+  });
+
+  it("does not lock to an unrelated inbox when the API ignores the address filter", async () => {
+    // An API build without the filter returns any inbox; the lock must not take it.
+    api.state.listIgnoresAddress = true;
+    const client = await connect("/mcp/inbox/nobody@omail.sh", ACCOUNT_KEY);
+    const result = await call(client, "list_unread_threads");
+    expect(result.isError).toBe(true);
+    expect(result.text).not.toContain("Other inbox thread");
+  });
+
+  it.each([[503], [429]])("an inbox lookup failure (%i) is reported as such, not as a missing inbox", async (status) => {
+    api.state.listInboxesFailure = status;
+    const res = await fetch(`${mcpBase}/mcp/inbox/a@omail.sh`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ACCOUNT_KEY}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(res.status).toBe(status);
+    expect(JSON.stringify(await res.json())).toMatch(/try again/i);
+  });
+
+  it("an encoded path in the URL lock is not decoded into other API paths", async () => {
+    const client = await connect("/mcp/inbox/inbox-a%2F..%2Finbox-b", ACCOUNT_KEY);
+    const result = await call(client, "list_unread_threads");
+    expect(result.isError).toBe(true);
+    expect(result.text).not.toContain("Other inbox thread");
+    expect(api.calls("GET", /^\/v1\/inboxes\/inbox-b/)).toHaveLength(0);
+  });
+
+  it("an OAuth URL lock to an address the organisation does not have explains the lock", async () => {
+    const client = await connect("/mcp/inbox/aa@omail.sh", await oauthToken("read send folders"));
+    const me = await call(client, "auth_me");
+    expect(me.isError).toBe(true);
+    expect(me.text).toMatch(/locked by its URL to inbox aa@omail\.sh/);
+    for (const tool of ["get_inbox", "list_unread_threads"]) {
+      const result = await call(client, tool);
+      expect(result.isError).toBe(true);
+      expect(result.text).toMatch(/has no inbox with that id or address/);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

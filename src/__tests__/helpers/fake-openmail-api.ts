@@ -38,6 +38,7 @@ export type FakeInbox = {
   id: string;
   podId?: string | null;
   address: string;
+  aliases?: Array<{ address: string; active: boolean }>;
   displayName?: string | null;
   forwardTo?: string | null;
   forwardWhen?: string | null;
@@ -73,6 +74,10 @@ export type FakeState = {
   domains?: FakeDomain[];
   /** When set, POST /v1/inboxes/{id}/send answers with this (cap hit, suspension). */
   sendFailure?: { status: number; body: unknown };
+  /** GET /v1/inboxes fails with this status (outage, rate limit). */
+  listInboxesFailure?: number;
+  /** Behave like an API build without the `address` filter on GET /v1/inboxes. */
+  listIgnoresAddress?: boolean;
   /** Inbox-scoped keys, as GET /v1/inboxes/{id}/api-keys lists them. */
   apiKeys?: FakeApiKey[];
   /** IMAP / SMTP access is turned off for the organisation. */
@@ -185,7 +190,14 @@ export async function startFakeOpenMailApi(initial: FakeState = emptyState()): P
 
     if (method === "GET" && path === "/v1/me") return json(200, me);
 
-    if (method === "GET" && path === "/v1/inboxes") return json(200, { data: state.inboxes });
+    if (method === "GET" && path === "/v1/inboxes") {
+      if (state.listInboxesFailure) return json(state.listInboxesFailure, { error: "upstream", message: "List failed" });
+      const address = state.listIgnoresAddress ? undefined : url.searchParams.get("address")?.trim().toLowerCase();
+      const data = address
+        ? state.inboxes.filter((i) => i.address === address || i.aliases?.some((a) => a.active && a.address === address))
+        : state.inboxes;
+      return json(200, { data, total: data.length });
+    }
 
     if (method === "GET" && (m = path.match(/^\/v1\/inboxes\/([^/]+)\/folders(?:\/(\d+)\/messages)?$/))) {
       const [, inboxId, folderId] = m;
@@ -385,6 +397,7 @@ export async function startFakeOpenMailApi(initial: FakeState = emptyState()): P
     }
 
     if ((m = path.match(/^\/v1\/inboxes\/([^/]+)\/threads$/)) && method === "GET") {
+      if (!state.inboxes.some((i) => i.id === m![1])) return json(404, { error: "not_found", message: "Inbox not found" });
       const isRead = url.searchParams.get("isRead");
       const data = Object.values(state.threads)
         .filter((t) => t.inboxId === m![1])

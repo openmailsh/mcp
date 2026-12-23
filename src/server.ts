@@ -278,6 +278,35 @@ async function resolveInboxId(
 }
 
 /**
+ * `/mcp/inbox/{ref}` takes an id, but people paste the address they can see
+ * (`agent@omail.sh`). Map an address (primary or active alias) to its inbox id
+ * so the lock means what they meant. No match returns the address unchanged:
+ * tools then 404 and the session explains the bad lock. API failures throw.
+ */
+export async function resolveUrlInboxLock(api: OpenMailApi, ref: string): Promise<string> {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(ref);
+  } catch {
+    return ref;
+  }
+  // Ids are used raw, as before. Only a plain address is decoded: a decoded
+  // `/` or `..` would otherwise steer tool calls to other API paths.
+  if (!/^[^@\s/\\?#]+@[^@\s/\\?#]+$/.test(decoded)) return ref;
+  const wanted = decoded.toLowerCase();
+  const listed = (await api.get(`/v1/inboxes?address=${encodeURIComponent(wanted)}&limit=1`)) as {
+    data?: Array<{ id: string; address?: string | null; aliases?: Array<{ address: string; active: boolean }> }>;
+  };
+  // Check the match here too: an API without the filter returns any inbox.
+  const match = listed.data?.find(
+    (row) =>
+      row.address?.toLowerCase() === wanted ||
+      row.aliases?.some((alias) => alias.active && alias.address.toLowerCase() === wanted),
+  );
+  return match ? match.id : decoded;
+}
+
+/**
  * Hints clients use to decide how much to ask the user before running a tool.
  * Without them ChatGPT and Claude treat every tool as a destructive write and
  * prompt on each call — including reads. Every hint is set explicitly so no
@@ -457,6 +486,15 @@ export function createMcpServer(input: {
     });
   };
 
+  // A URL lock (/mcp/inbox/{id}) is taken on trust from the path, so it can
+  // name an inbox this organisation does not have: a typo, an address instead
+  // of an id, or an inbox in another organisation than the one signed in.
+  const missingUrlLock = () =>
+    `This connection is locked by its URL to inbox ${ctx.inboxId}, but this organisation (${me?.customerId ?? "unknown"}) has no inbox with that id or address. ` +
+    "Check the inbox in the OpenMail console, make sure you signed in to the organisation that owns it, or connect to https://mcp.openmail.sh/mcp without an inbox in the URL.";
+  const isInboxNotFound = (err: unknown) =>
+    err instanceof ApiError && err.status === 404 && err.message === "Inbox not found";
+
   const add = (
     name: ToolName,
     description: string,
@@ -471,6 +509,7 @@ export function createMcpServer(input: {
         try {
           return await handler(args as Record<string, unknown>);
         } catch (err) {
+          if (ctx.inboxId && isInboxNotFound(err)) return text(missingUrlLock(), true);
           return fail(err);
         }
       },
@@ -524,7 +563,16 @@ export function createMcpServer(input: {
     {},
     async () => {
       if (!me) return signIn();
-      return text(formatMe({ ...me, inboxId: ctx.inboxId || ctx.apiKeyInboxId }));
+      const report = formatMe({ ...me, inboxId: ctx.inboxId || ctx.apiKeyInboxId });
+      if (ctx.inboxId && api) {
+        try {
+          await api.get(`/v1/inboxes/${encodeURIComponent(ctx.inboxId)}`);
+        } catch (err) {
+          if (isInboxNotFound(err)) return text(`${report}\n\n${missingUrlLock()}`, true);
+          // Anything else (403, 5xx) is not evidence the lock is wrong.
+        }
+      }
+      return text(report);
     },
   );
 

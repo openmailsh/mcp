@@ -2,7 +2,7 @@ import express from "express";
 import crypto from "node:crypto";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { createMcpServer, SERVER_VERSION } from "./server.js";
+import { createMcpServer, resolveUrlInboxLock, SERVER_VERSION } from "./server.js";
 import { instrumentServer } from "./analytics.js";
 import { ApiError, createOpenMailApi, type MeResponse } from "./openmail.js";
 import { INSTALL_MARKDOWN } from "./format.js";
@@ -302,6 +302,22 @@ export function createApp(): express.Express {
       ...auth.ctxAuth,
     };
     const api = ctx.token ? createOpenMailApi(API_URL, ctx.token) : null;
+    if (api && ctx.inboxId) {
+      try {
+        ctx.inboxId = await resolveUrlInboxLock(api, ctx.inboxId);
+      } catch (err) {
+        // Not knowing which inbox the lock means is not "no such inbox":
+        // answer like the auth outage path so clients retry later.
+        const rateLimited = err instanceof ApiError && err.status === 429;
+        res.status(rateLimited ? 429 : 503).json({
+          error: rateLimited ? "rate_limited" : "upstream_unavailable",
+          error_description: rateLimited
+            ? "Too many requests to OpenMail. Try again in a minute."
+            : "OpenMail is temporarily unavailable. Try again in a minute.",
+        });
+        return;
+      }
+    }
     const server = createMcpServer({ ctx, api, me: auth.me });
     instrumentServer(server, { ctx, me: auth.me });
     const transport = new StreamableHTTPServerTransport({
