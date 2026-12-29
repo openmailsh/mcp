@@ -2,6 +2,8 @@
 
 Hosted Streamable HTTP MCP at `https://mcp.openmail.sh/mcp`. Email inbox for AI agents: one inbox, read mail that wants a reply, reply in-thread.
 
+`read_thread` returns the newest 50 messages by default, oldest first within each page. Set `limit` to 1–100. When the result includes a `before` value, pass it with the same `thread_id` to read the previous page.
+
 Attachments: `get_attachment` returns the file (images as image content, other files as an embedded resource, 4 MB inline limit). `get_attachment_text` returns extracted text only.
 Pass the `message_id` and `attachment_id` from `read_thread` to either tool. The legacy `filename` argument selects the first matching file.
 

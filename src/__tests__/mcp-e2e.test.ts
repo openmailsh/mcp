@@ -885,6 +885,41 @@ describe("mailbox tools", () => {
     expect(api.calls("GET", /^\/v1\/inboxes\/inbox-a\/threads/)).toHaveLength(1);
   });
 
+  it("advertises page arguments and returns a usable cursor for older messages", async () => {
+    const client = await connect("/mcp", ACCOUNT_KEY);
+    const tool = (await client.listTools()).tools.find(t => t.name === "read_thread")!;
+    expect(tool.inputSchema.properties).toMatchObject({
+      limit: { minimum: 1, maximum: 100 }, before: { type: "string" },
+    });
+    api.state.threads["thread-a1"].messages.push({
+      id: "new+1", direction: "outbound", fromAddr: "a@omail.sh", bodyText: "New message",
+    });
+    const page = await call(client, "read_thread", { thread_id: "thread-a1", limit: 1 });
+    expect(page.text).toContain("Showing 1 of 2");
+    expect(page.text).toContain("before: new+1");
+    expect(page.text).not.toContain("Where is my invoice?");
+    const older = await call(client, "read_thread", { thread_id: "thread-a1", before: "new+1" });
+    expect(older.text).toContain("Where is my invoice?");
+    expect(older.text).not.toContain("before:");
+    expect((await call(client, "read_thread", { thread_id: "thread-a1", limit: 101 })).isError).toBe(true);
+  });
+
+  it("finds the last inbound sender and specific messages beyond the newest page", async () => {
+    const client = await connect("/mcp", ACCOUNT_KEY);
+    api.state.threads["thread-a1"].messages.push(...Array.from({ length: 50 }, (_, i) => ({
+      id: "out-" + i, direction: "outbound" as const, fromAddr: "a@omail.sh", toAddr: "other@example.com",
+    })));
+    const page = await call(client, "read_thread", { thread_id: "thread-a1" });
+    expect(page.text).toContain("before: out-0");
+    expect((await call(client, "list_unread_threads", { inbox_id: "inbox-a" })).text).toContain("human@example.com");
+    const reply = await call(client, "reply_to_thread", { thread_id: "thread-a1", body: "Following up" });
+    expect(reply.text).toContain("human@example.com");
+    const target = { thread_id: "thread-a1", message_id: "msg-a1" };
+    expect((await call(client, "forward_message", { ...target, to: "boss@example.com" })).isError).toBe(false);
+    expect((await call(client, "delete_message", target)).isError).toBe(false);
+    expect(api.state.threads["thread-a1"].messages.some(m => m.id === target.message_id)).toBe(false);
+  });
+
   it("read_thread renders the conversation with its autoReplyable flags", async () => {
     const client = await connect("/mcp", ACCOUNT_KEY);
     const result = await call(client, "read_thread", { thread_id: "thread-a1" });
