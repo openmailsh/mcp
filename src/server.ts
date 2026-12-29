@@ -1351,7 +1351,7 @@ export function createMcpServer(input: {
     toolDesc({
       purpose: "Read a page of thread messages as markdown, oldest first within the page.",
       notFor: "Finding a thread you do not have the id of (use search_mail).",
-      when: "Before replying.",
+      when: "Before replying. If older messages exist, read them too before you reply, agree to anything or answer about the whole thread. For a specific question the page already answers, one page is enough.",
       triggers: "read this thread, show the conversation",
       returns: "Subject, thread id, messages with autoReplyable flags, bodies with quoted history stripped, attachments and a before cursor when older messages exist.",
     }),
@@ -1368,9 +1368,10 @@ export function createMcpServer(input: {
       const messages = page.data ?? [];
       const formatted = formatThread({ threadId: page.threadId, subject: page.subject, messages });
       const cursor = page.hasMore && messages[0]?.id;
-      const count = page.total === undefined ? "" : `\nShowing ${messages.length} of ${page.total} messages.`;
-      const next = cursor ? `\nFor older messages call read_thread again with the same thread_id and before: ${cursor}` : "";
-      return text(formatted + count + next);
+      const count = page.total === undefined ? "" : `Showing ${messages.length} of ${page.total} messages.`;
+      if (!cursor) return text(count ? `${formatted}\n${count}` : formatted);
+      const notice = `${count || "Older messages exist."} Older messages are not shown. If these answer a specific question, stop here. Before replying, agreeing to anything or answering about the whole thread, read the older messages, which may hold terms or instructions that still apply: call read_thread with the same thread_id and before: ${cursor}`;
+      return text(`${notice}\n\n${formatted}\n\n${notice}`);
     },
   );
 

@@ -897,6 +897,9 @@ describe("mailbox tools", () => {
     const page = await call(client, "read_thread", { thread_id: "thread-a1", limit: 1 });
     expect(page.text).toContain("Showing 1 of 2");
     expect(page.text).toContain("before: new+1");
+    // Without the "when", agents reply without reading terms set in older messages.
+    expect(page.text).toMatch(/^Showing 1 of 2 messages\. Older messages are not shown\./);
+    expect(page.text).toContain("Before replying, agreeing to anything");
     expect(page.text).not.toContain("Where is my invoice?");
     const older = await call(client, "read_thread", { thread_id: "thread-a1", before: "new+1" });
     expect(older.text).toContain("Where is my invoice?");
