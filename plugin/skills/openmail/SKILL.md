@@ -20,7 +20,7 @@ If several inboxes are available, pass `inbox_id` on inbox-specific mail operati
 
 `list_unread_threads` is the way to find out what came in. It lists the newest unread threads, everything included, and flags each one `autoReplyable: yes` (a person or another agent) or `no` (a verification code, receipt, newsletter, or bounce). Only reply to `yes`; never reply to a mailer-daemon. For the user's latest email whether read or not, pass `include_read: true`.
 
-Before you act on a thread, `read_thread` the whole of it. Replies written from a one-line summary go wrong. When you have handled a thread, replied or decided no reply is needed, call `mark_thread_read`, otherwise it comes back next time.
+Use `read_thread` before acting. It returns the newest 50 messages by default, oldest first within each page. Set `limit` to 1–100. For older context, repeat the call with the same `thread_id` and the `before` value shown in the result. Stop when no cursor is shown. Replies written from a one-line summary go wrong. When you have handled a thread, replied or decided no reply is needed, call `mark_thread_read`, otherwise it comes back next time.
 
 When `read_thread` lists attachments, pass the message's `message_id` and the file's `attachment_id` to `get_attachment` (the file) or `get_attachment_text` (extracted text). If an older message has no attachment ID, pass its `filename`. Use `get_attachment` to look at an image or hand a file on: images come back as image content, other files as an embedded resource. Files over 4 MB are refused — there is no signed download link — and `get_attachment_text` is the fallback for PDF, Office, and OCR text.
 

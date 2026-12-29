@@ -471,12 +471,18 @@ export async function startFakeOpenMailApi(initial: FakeState = emptyState()): P
     if ((m = path.match(/^\/v1\/threads\/([^/]+)\/messages$/)) && method === "GET") {
       const t = state.threads[m[1]];
       if (!t || t.trashed) return json(404, { error: "not_found", message: "Thread not found" });
+      const before = url.searchParams.get("before");
+      const end = before === null ? t.messages.length : t.messages.findIndex(msg => msg.id === before);
+      if (end < 0) return json(400, { error: "invalid_cursor", message: "Invalid before cursor" });
+      const start = Math.max(0, end - Number(url.searchParams.get("limit") ?? 50));
       return json(200, {
         threadId: t.id,
         inboxId: t.inboxId,
         subject: t.subject,
         isRead: t.isRead,
-        data: t.messages,
+        data: t.messages.slice(start, end),
+        total: t.messages.length,
+        hasMore: start > 0,
       });
     }
 

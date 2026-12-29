@@ -221,6 +221,8 @@ function toolDesc(parts: {
 type ThreadMessages = {
   threadId: string;
   inboxId: string;
+  total?: number;
+  hasMore?: boolean;
   subject: string | null;
   data?: Array<MessageRecipients & {
     id: string;
@@ -239,10 +241,42 @@ async function loadThread(
   ctx: SessionContext,
   api: OpenMailApi,
   threadId: string,
+  options: { limit?: number; before?: string } = {},
 ): Promise<ThreadMessages> {
-  const full = (await api.get(`/v1/threads/${threadId}/messages`)) as ThreadMessages;
-  assertLockedInbox(ctx, full.inboxId);
-  return full;
+  const query = new URLSearchParams();
+  if (options.limit !== undefined) query.set("limit", String(options.limit));
+  if (options.before) query.set("before", options.before);
+  const path = `/v1/threads/${encodeURIComponent(threadId)}/messages`;
+  const page = (await api.get(query.size ? `${path}?${query}` : path)) as ThreadMessages;
+  assertLockedInbox(ctx, page.inboxId);
+  return page;
+}
+
+// A target message or the latest inbound sender may be several pages back.
+// Check the inbox lock on every page and retain at most one fallback message.
+async function findThreadMessage(
+  ctx: SessionContext, api: OpenMailApi, threadId: string,
+  options: { messageId?: string; fallback?: "outbound" | "latest" } = {},
+) {
+  const seen = new Set<string>();
+  let before: string | undefined;
+  let fallback: NonNullable<ThreadMessages["data"]>[number] | undefined;
+  for (;;) {
+    const page = await loadThread(ctx, api, threadId, { before });
+    const messages = [...(page.data ?? [])].reverse();
+    const match = messages.find(m => options.messageId !== undefined
+      ? m.id === options.messageId : m.direction === "inbound");
+    if (options.messageId === undefined && !fallback) {
+      if (options.fallback === "latest") fallback = messages[0];
+      if (options.fallback === "outbound") fallback = messages.find(m => m.direction === "outbound" && messageTo(m));
+    }
+    if (match || !page.hasMore) {
+      return { inboxId: page.inboxId, subject: page.subject, message: match ?? fallback };
+    }
+    before = page.data?.[0]?.id;
+    if (!before || seen.has(before)) throw new Error("Cannot continue reading older thread messages.");
+    seen.add(before);
+  }
 }
 
 type ResolvedInbox = { id: string; address?: string | null; defaulted: boolean };
@@ -1242,14 +1276,13 @@ export function createMcpServer(input: {
     },
     async (args) => {
       if (!api) return signIn();
-      const thread = await loadThread(ctx, api, String(args.thread_id));
-      const messages = [...(thread.data ?? [])].reverse();
-      // A follow-up on a thread the agent started has no inbound yet: reply
-      // to whoever the last outbound went to instead of failing.
-      const outgoing = messages.find(m => m.direction === "outbound" && messageTo(m));
-      const to = args.to ?? messages.find(m => m.direction === "inbound")?.fromAddr ?? (outgoing && messageTo(outgoing));
+      const threadId = String(args.thread_id);
+      const { inboxId, message } = args.to
+        ? { inboxId: (await loadThread(ctx, api, threadId, { limit: 1 })).inboxId, message: undefined }
+        : await findThreadMessage(ctx, api, threadId, { fallback: "outbound" });
+      const to = args.to ?? (message?.direction === "inbound" ? message.fromAddr : message && messageTo(message));
       if (!to) return text("There's no one to reply to in this thread yet. Start a new email instead.", true);
-      const sent = await api.post(`/v1/inboxes/${thread.inboxId}/send`, {
+      const sent = await api.post(`/v1/inboxes/${inboxId}/send`, {
         to,
         body: args.body,
         threadId: args.thread_id,
@@ -1301,8 +1334,7 @@ export function createMcpServer(input: {
       }
       const lines = [`Newest ${kind} in ${scope}:`];
       for (const thread of threads) {
-        const full = await loadThread(ctx, api, thread.id);
-        const inbound = [...(full.data ?? [])].reverse().find((m) => m.direction === "inbound");
+        const { message: inbound } = await findThreadMessage(ctx, api, thread.id);
         const from = inbound?.fromAddr ? ` from ${inbound.fromAddr}` : "";
         const state = thread.isRead ? "read" : "unread";
         const reply = inbound ? `, autoReplyable: ${inbound.autoReplyable === false ? "no" : "yes"}` : "";
@@ -1317,23 +1349,29 @@ export function createMcpServer(input: {
   add(
     "read_thread",
     toolDesc({
-      purpose: "Full thread as markdown, with autoReplyable flags.",
+      purpose: "Read a page of thread messages as markdown, oldest first within the page.",
       notFor: "Finding a thread you do not have the id of (use search_mail).",
-      when: "Before replying.",
+      when: "Before replying. If older messages exist, read them too before you reply, agree to anything or answer about the whole thread. For a specific question the page already answers, one page is enough.",
       triggers: "read this thread, show the conversation",
-      returns: "Subject, thread id, then each message: direction, sender, time, message id, category, autoReplyable flag, body (quoted history stripped), and attachment names.",
+      returns: "Subject, thread id, messages with autoReplyable flags, bodies with quoted history stripped, attachments and a before cursor when older messages exist.",
     }),
-    { thread_id: THREAD_ID },
+    {
+      thread_id: THREAD_ID,
+      limit: z.number().int().min(1).max(100).optional().describe("Newest messages to read, 50 by default."),
+      before: z.string().trim().min(1).optional().describe("Read messages older than this message id in the same thread."),
+    },
     async (args) => {
       if (!api) return signIn();
-      const full = await loadThread(ctx, api, String(args.thread_id));
-      return text(
-        formatThread({
-          threadId: full.threadId,
-          subject: full.subject,
-          messages: full.data ?? [],
-        }),
-      );
+      const page = await loadThread(ctx, api, String(args.thread_id), {
+        limit: args.limit as number | undefined, before: args.before as string | undefined,
+      });
+      const messages = page.data ?? [];
+      const formatted = formatThread({ threadId: page.threadId, subject: page.subject, messages });
+      const cursor = page.hasMore && messages[0]?.id;
+      const count = page.total === undefined ? "" : `Showing ${messages.length} of ${page.total} messages.`;
+      if (!cursor) return text(count ? `${formatted}\n${count}` : formatted);
+      const notice = `${count || "Older messages exist."} Older messages are not shown. If these answer a specific question, stop here. Before replying, agreeing to anything or answering about the whole thread, read the older messages, which may hold terms or instructions that still apply: call read_thread with the same thread_id and before: ${cursor}`;
+      return text(`${notice}\n\n${formatted}\n\n${notice}`);
     },
   );
 
@@ -1348,7 +1386,7 @@ export function createMcpServer(input: {
     { thread_id: THREAD_ID },
     async (args) => {
       if (!api) return signIn();
-      await loadThread(ctx, api, String(args.thread_id));
+      await loadThread(ctx, api, String(args.thread_id), { limit: 1 });
       await api.patch(`/v1/threads/${args.thread_id}`, { isRead: true });
       return text(`Marked ${args.thread_id} read.`);
     },
@@ -1415,11 +1453,9 @@ export function createMcpServer(input: {
     },
     async (args) => {
       if (!api) return signIn();
-      const thread = await loadThread(ctx, api, String(args.thread_id));
-      const messages = thread.data ?? [];
-      const msg = args.message_id
-        ? messages.find((m) => m.id === args.message_id)
-        : [...messages].reverse().find((m) => m.direction === "inbound") ?? messages[messages.length - 1];
+      const { message: msg, inboxId, subject: threadSubject } = await findThreadMessage(ctx, api, String(args.thread_id), {
+        messageId: args.message_id as string | undefined, fallback: "latest",
+      });
       if (!msg) {
         return text(
           args.message_id
@@ -1428,7 +1464,7 @@ export function createMcpServer(input: {
           true,
         );
       }
-      const subject = thread.subject ?? "";
+      const subject = threadSubject ?? "";
       const files = msg.attachments?.map((a) => a.filename) ?? [];
       const originalTo = recipientText(messageTo(msg));
       const body = [
@@ -1442,7 +1478,7 @@ export function createMcpServer(input: {
         msg.bodyText ?? "",
         ...(files.length ? ["", `[Attachments not included: ${files.join(", ")}]`] : []),
       ].join("\n");
-      const sent = (await api.post(`/v1/inboxes/${thread.inboxId}/send`, {
+      const sent = (await api.post(`/v1/inboxes/${inboxId}/send`, {
         to: args.to,
         subject: /^fwd?:/i.test(subject) ? subject : `Fwd: ${subject}`.trim(),
         body,
@@ -1519,7 +1555,7 @@ export function createMcpServer(input: {
     { thread_id: THREAD_ID },
     async (args) => {
       if (!api) return signIn();
-      await loadThread(ctx, api, String(args.thread_id));
+      await loadThread(ctx, api, String(args.thread_id), { limit: 1 });
       await api.delete(`/v1/threads/${args.thread_id}`);
       return text(`Moved thread ${args.thread_id} to Trash (restorable in the console for 30 days).`);
     },
@@ -1542,8 +1578,8 @@ export function createMcpServer(input: {
       if (!api) return signIn();
       // Load through the thread so an inbox-locked session cannot reach
       // a message in another inbox by id.
-      const thread = await loadThread(ctx, api, String(args.thread_id));
-      if (!thread.data?.some((m) => m.id === args.message_id)) {
+      const { message } = await findThreadMessage(ctx, api, String(args.thread_id), { messageId: String(args.message_id) });
+      if (!message) {
         return text(`That message isn't in this thread. Open the thread to see its messages.`, true);
       }
       await api.delete(`/v1/messages/${args.message_id}`);
